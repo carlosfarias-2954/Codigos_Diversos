@@ -1,0 +1,343 @@
+// =============================================================================
+// 2o Trabalho de Programacao Orientada a Objetos
+// Tema 4 - Ingressos e Acesso a Eventos
+//
+// Compilar:  g++ -std=c++17 -Wall -Wextra ingressos_eventos.cpp -o ingressos
+// Executar:  ./ingressos        (no Windows: ingressos.exe)
+// =============================================================================
+#include <algorithm>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace std;
+
+// Lancada quando a entrada de dados termina (Ctrl+Z / Ctrl+D) para encerrar com elegancia.
+struct FimDaEntrada {};
+
+// -----------------------------------------------------------------------------
+// Funcoes auxiliares de entrada e saida
+// -----------------------------------------------------------------------------
+static string aparar(const string& s) {
+    size_t i = s.find_first_not_of(" \t\r\n");
+    if (i == string::npos) return "";
+    size_t f = s.find_last_not_of(" \t\r\n");
+    return s.substr(i, f - i + 1);
+}
+
+static string lerTexto(const string& msg) {
+    string s;
+    while (true) {
+        cout << msg;
+        if (!getline(cin, s)) throw FimDaEntrada{};
+        s = aparar(s);
+        if (!s.empty()) return s;
+        cout << "  Campo obrigatorio.\n";
+    }
+}
+
+static int lerInteiro(const string& msg, int minimo, int maximo) {
+    while (true) {
+        string s = lerTexto(msg);
+        try {
+            size_t usados = 0;
+            int v = stoi(s, &usados);
+            if (usados == s.size() && v >= minimo && v <= maximo) return v;
+        } catch (const exception&) {}
+        cout << "  Digite um numero entre " << minimo << " e " << maximo << ".\n";
+    }
+}
+
+static double lerReal(const string& msg, double minimo) {
+    while (true) {
+        string s = lerTexto(msg);
+        replace(s.begin(), s.end(), ',', '.');
+        try {
+            size_t usados = 0;
+            double v = stod(s, &usados);
+            if (usados == s.size() && v >= minimo) return v;
+        } catch (const exception&) {}
+        cout << "  Digite um valor valido (minimo " << minimo << ").\n";
+    }
+}
+
+static bool dataValida(const string& d) {  // formato DD/MM/AAAA
+    if (d.size() != 10 || d[2] != '/' || d[5] != '/') return false;
+    for (size_t i : {0, 1, 3, 4, 6, 7, 8, 9})
+        if (!isdigit(static_cast<unsigned char>(d[i]))) return false;
+    int dia = stoi(d.substr(0, 2)), mes = stoi(d.substr(3, 2));
+    return dia >= 1 && dia <= 31 && mes >= 1 && mes <= 12;
+}
+
+static string dinheiro(double v) {
+    ostringstream os;
+    os << "R$ " << fixed << setprecision(2) << v;
+    string s = os.str();
+    replace(s.begin(), s.end(), '.', ',');
+    return s;
+}
+
+static string maiusculas(string s) {
+    transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return toupper(c); });
+    return s;
+}
+
+// -----------------------------------------------------------------------------
+// Participante: quem compra o ingresso
+// -----------------------------------------------------------------------------
+class Participante {
+    string nome_;
+    string documento_;
+
+public:
+    Participante(string nome, string documento)
+        : nome_(move(nome)), documento_(move(documento)) {}
+
+    const string& nome() const { return nome_; }
+    const string& documento() const { return documento_; }
+};
+
+// -----------------------------------------------------------------------------
+// Ingresso (classe abstrata) e seus tipos (heranca + polimorfismo)
+// -----------------------------------------------------------------------------
+enum class Status { Valido, Utilizado, Cancelado };
+
+class Ingresso {
+    string codigo_;
+    Participante comprador_;
+    double precoBase_;
+    Status status_ = Status::Valido;
+
+public:
+    Ingresso(string codigo, Participante comprador, double precoBase)
+        : codigo_(move(codigo)), comprador_(move(comprador)), precoBase_(precoBase) {}
+    virtual ~Ingresso() = default;
+
+    // Cada tipo de ingresso define o seu proprio nome e o seu proprio valor.
+    virtual string tipo() const = 0;
+    virtual double valor() const = 0;
+
+    const string& codigo() const { return codigo_; }
+    const Participante& comprador() const { return comprador_; }
+    double precoBase() const { return precoBase_; }
+    Status status() const { return status_; }
+
+    // So um ingresso valido pode ser usado ou cancelado.
+    bool utilizar() {
+        if (status_ != Status::Valido) return false;
+        status_ = Status::Utilizado;
+        return true;
+    }
+    bool cancelar() {
+        if (status_ != Status::Valido) return false;
+        status_ = Status::Cancelado;
+        return true;
+    }
+
+    string statusTexto() const {
+        switch (status_) {
+            case Status::Valido: return "Valido";
+            case Status::Utilizado: return "Utilizado";
+            default: return "Cancelado";
+        }
+    }
+};
+
+class IngressoInteiro : public Ingresso {
+public:
+    using Ingresso::Ingresso;
+    string tipo() const override { return "Inteira"; }
+    double valor() const override { return precoBase(); }
+};
+
+class IngressoMeia : public Ingresso {
+public:
+    using Ingresso::Ingresso;
+    string tipo() const override { return "Meia"; }
+    double valor() const override { return precoBase() * 0.5; }
+};
+
+class IngressoVip : public Ingresso {
+public:
+    using Ingresso::Ingresso;
+    string tipo() const override { return "VIP"; }
+    double valor() const override { return precoBase() * 2.0; }
+};
+
+// -----------------------------------------------------------------------------
+// Evento: guarda os seus ingressos (composicao) e controla a lotacao
+// -----------------------------------------------------------------------------
+class Evento {
+    int id_;
+    string nome_, local_, data_;
+    int capacidade_;
+    double precoBase_;
+    int proximoNumero_ = 1;
+    vector<unique_ptr<Ingresso>> ingressos_;
+
+public:
+    Evento(int id, string nome, string local, string data, int capacidade, double precoBase)
+        : id_(id), nome_(move(nome)), local_(move(local)), data_(move(data)),
+          capacidade_(capacidade), precoBase_(precoBase) {}
+
+    int id() const { return id_; }
+    const string& nome() const { return nome_; }
+    const string& local() const { return local_; }
+    const string& data() const { return data_; }
+
+    // Ingressos cancelados liberam a vaga.
+    int vendidos() const {
+        return static_cast<int>(count_if(ingressos_.begin(), ingressos_.end(),
+            [](const unique_ptr<Ingresso>& i) { return i->status() != Status::Cancelado; }));
+    }
+    int presentes() const {
+        return static_cast<int>(count_if(ingressos_.begin(), ingressos_.end(),
+            [](const unique_ptr<Ingresso>& i) { return i->status() == Status::Utilizado; }));
+    }
+    int disponiveis() const { return capacidade_ - vendidos(); }
+
+    // tipo: 1 = Inteira, 2 = Meia, 3 = VIP. Devolve nullptr se o evento estiver lotado.
+    Ingresso* vender(int tipo, const Participante& comprador) {
+        if (disponiveis() <= 0) return nullptr;
+        ostringstream codigo;
+        codigo << "E" << id_ << "-" << setw(4) << setfill('0') << proximoNumero_++;
+        unique_ptr<Ingresso> novo;
+        if (tipo == 2) novo = make_unique<IngressoMeia>(codigo.str(), comprador, precoBase_);
+        else if (tipo == 3) novo = make_unique<IngressoVip>(codigo.str(), comprador, precoBase_);
+        else novo = make_unique<IngressoInteiro>(codigo.str(), comprador, precoBase_);
+        ingressos_.push_back(move(novo));
+        return ingressos_.back().get();
+    }
+
+    Ingresso* buscar(const string& codigo) const {
+        for (const auto& i : ingressos_)
+            if (i->codigo() == codigo) return i.get();
+        return nullptr;
+    }
+};
+
+// -----------------------------------------------------------------------------
+// Sistema: menu e regras de uso
+// -----------------------------------------------------------------------------
+class SistemaEventos {
+    vector<Evento> eventos_;
+    int proximoId_ = 1;
+
+    Evento* escolherEvento() {
+        if (eventos_.empty()) {
+            cout << "  Nenhum evento cadastrado.\n";
+            return nullptr;
+        }
+        cout << "\nEventos:\n";
+        for (const auto& e : eventos_)
+            cout << "  " << e.id() << " - " << e.nome() << " - " << e.data() << " - " << e.local()
+                 << " (" << e.disponiveis() << " vaga(s) livre(s))\n";
+        int id = lerInteiro("ID do evento: ", 1, proximoId_ - 1);
+        return &eventos_[id - 1];
+    }
+
+    void cadastrarEvento() {
+        cout << "\n== CADASTRO DE EVENTO ==\n";
+        string nome = lerTexto("Nome: ");
+        string local = lerTexto("Local: ");
+        string data = lerTexto("Data (DD/MM/AAAA): ");
+        while (!dataValida(data)) {
+            cout << "  Data invalida.\n";
+            data = lerTexto("Data (DD/MM/AAAA): ");
+        }
+        int capacidade = lerInteiro("Capacidade (pessoas): ", 1, 1000000);
+        double preco = lerReal("Preco da entrada inteira (R$): ", 0.0);
+        eventos_.emplace_back(proximoId_, nome, local, data, capacidade, preco);
+        cout << "Evento cadastrado com o ID " << proximoId_ << ".\n";
+        ++proximoId_;
+    }
+
+    void venderIngresso() {
+        cout << "\n== VENDA DE INGRESSO ==\n";
+        Evento* e = escolherEvento();
+        if (!e) return;
+        if (e->disponiveis() <= 0) {
+            cout << "  Evento LOTADO: nao ha ingressos disponiveis.\n";
+            return;
+        }
+        string nome = lerTexto("Nome do comprador: ");
+        string doc = lerTexto("Documento (CPF): ");
+        cout << "Tipo: 1) Inteira  2) Meia (50%)  3) VIP (dobro)\n";
+        int tipo = lerInteiro("Escolha: ", 1, 3);
+        Ingresso* i = e->vender(tipo, Participante(nome, doc));
+        cout << "Ingresso emitido!\n  Codigo: " << i->codigo() << "\n  Tipo:   " << i->tipo()
+             << "\n  Valor:  " << dinheiro(i->valor()) << "\n";
+    }
+
+    // Procura um ingresso pelo codigo em todos os eventos.
+    Ingresso* buscarIngresso(const string& codigo, Evento** donoOut = nullptr) {
+        for (auto& e : eventos_)
+            if (Ingresso* i = e.buscar(codigo)) {
+                if (donoOut) *donoOut = &e;
+                return i;
+            }
+        return nullptr;
+    }
+
+    void cancelarIngresso() {
+        cout << "\n== CANCELAMENTO DE INGRESSO ==\n";
+        string codigo = maiusculas(lerTexto("Codigo do ingresso: "));
+        Ingresso* i = buscarIngresso(codigo);
+        if (!i) {
+            cout << "  Ingresso nao encontrado.\n";
+        } else if (i->cancelar()) {
+            cout << "  Ingresso " << codigo << " cancelado. A vaga foi liberada.\n";
+        } else {
+            cout << "  Nao e possivel cancelar: ingresso " << i->statusTexto() << ".\n";
+        }
+    }
+
+    void controlarAcesso() {
+        cout << "\n== CONTROLE DE ACESSO ==\n";
+        string codigo = maiusculas(lerTexto("Codigo do ingresso: "));
+        Evento* e = nullptr;
+        Ingresso* i = buscarIngresso(codigo, &e);
+        if (!i) {
+            cout << "  ACESSO NEGADO: ingresso nao encontrado.\n";
+        } else if (i->status() == Status::Cancelado) {
+            cout << "  ACESSO NEGADO: ingresso cancelado.\n";
+        } else if (i->status() == Status::Utilizado) {
+            cout << "  ACESSO NEGADO: ingresso ja utilizado.\n";
+        } else {
+            i->utilizar();
+            cout << "  ACESSO LIBERADO!\n  Evento: " << e->nome() << "\n  Participante: "
+                 << i->comprador().nome() << " (" << i->tipo() << ")\n  Presentes: "
+                 << e->presentes() << " de " << e->vendidos() << " ingressos.\n";
+        }
+    }
+
+public:
+    void executar() {
+        while (true) {
+            cout << "\n===== INGRESSOS E ACESSO A EVENTOS =====\n"
+                 << "1. Cadastrar evento\n2. Vender ingresso\n3. Cancelar ingresso\n"
+                 << "4. Controle de acesso (entrada)\n0. Sair\n";
+            switch (lerInteiro("Escolha uma opcao: ", 0, 4)) {
+                case 1: cadastrarEvento(); break;
+                case 2: venderIngresso(); break;
+                case 3: cancelarIngresso(); break;
+                case 4: controlarAcesso(); break;
+                default: cout << "Ate logo!\n"; return;
+            }
+        }
+    }
+};
+
+int main() {
+    try {
+        SistemaEventos sistema;
+        sistema.executar();
+    } catch (const FimDaEntrada&) {
+        cout << "\nEncerrado.\n";
+    }
+    return 0;
+}
